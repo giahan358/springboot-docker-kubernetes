@@ -1,0 +1,10 @@
+# Loại bỏ file không cần thiết -> context nhỏ, build nhanh
+.git
+.github
+.idea
+.mvn/wrapper/*.jar
+**/target
+**/*.iml
+*.md
+output
+tmp

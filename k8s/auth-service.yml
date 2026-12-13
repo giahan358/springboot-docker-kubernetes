@@ -1,0 +1,79 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: auth
+  labels:
+    app: auth
+spec:
+  # Giữ 1 replica: service này lưu dữ liệu in-memory, nhiều pod sẽ có dữ liệu riêng và gây lỗi
+  replicas: 1
+  selector:
+    matchLabels:
+      app: auth
+  template:
+    metadata:
+      labels:
+        app: auth
+    spec:
+      containers:
+        - name: auth
+          image: kubepay.auth:latest
+          imagePullPolicy: IfNotPresent
+          ports:
+            - name: http
+              containerPort: 8101
+            - name: actuator
+              containerPort: 8201
+          # Toàn bộ biến môi trường lấy từ ConfigMap shared-env-config
+          envFrom:
+            - configMapRef:
+                name: shared-env-config
+          env:
+            - name: JAVA_OPTS
+              value: "-XX:MaxRAMPercentage=70"
+          # Tắt êm: chờ 5 giây để K8s kịp gỡ pod khỏi Service trước khi tiến trình Java bị tắt
+          lifecycle:
+            preStop:
+              exec:
+                command: ["sh", "-c", "sleep 5"]
+          resources:
+            requests:
+              cpu: 100m
+              memory: 256Mi
+            limits:
+              memory: 512Mi
+          # Cho Java tối đa 150s (30 x 5s) để khởi động; trong thời gian này chưa chạy liveness/readiness
+          startupProbe:
+            httpGet:
+              path: /actuator/health
+              port: actuator
+            periodSeconds: 5
+            failureThreshold: 30
+          # Chưa Ready -> Service KHÔNG chuyển traffic vào pod này
+          readinessProbe:
+            httpGet:
+              path: /actuator/health
+              port: actuator
+            periodSeconds: 10
+            failureThreshold: 3
+          # Bị treo/chết -> K8s tự restart container
+          livenessProbe:
+            httpGet:
+              path: /actuator/health
+              port: actuator
+            periodSeconds: 15
+            failureThreshold: 3
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: auth
+spec:
+  type: NodePort
+  selector:
+    app: auth
+  ports:
+    - name: http
+      protocol: TCP
+      port: 80
+      targetPort: 8101

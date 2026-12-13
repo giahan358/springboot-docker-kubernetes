@@ -1,0 +1,93 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: gateway
+  labels:
+    app: gateway
+spec:
+  # Dữ liệu nghiệp vụ không nằm ở Gateway; bộ đếm rate limit vẫn riêng từng pod.
+  replicas: 2
+  # Giữ số pod Available khi cập nhật; không thay thế phép đo request thực tế.
+  minReadySeconds: 5
+  progressDeadlineSeconds: 300
+  revisionHistoryLimit: 10
+  strategy:
+    type: RollingUpdate
+    rollingUpdate:
+      maxUnavailable: 0
+      maxSurge: 1
+  selector:
+    matchLabels:
+      app: gateway
+  template:
+    metadata:
+      labels:
+        app: gateway
+    spec:
+      terminationGracePeriodSeconds: 40
+      containers:
+        - name: gateway
+          image: kubepay.gateway:latest
+          imagePullPolicy: IfNotPresent
+          ports:
+            - name: http
+              containerPort: 8100
+            - name: actuator
+              containerPort: 8200
+          # Toàn bộ biến môi trường lấy từ ConfigMap shared-env-config
+          envFrom:
+            - configMapRef:
+                name: shared-env-config
+          env:
+            - name: JAVA_OPTS
+              value: "-XX:MaxRAMPercentage=70"
+            - name: SERVER_SHUTDOWN
+              value: graceful
+            - name: SPRING_LIFECYCLE_TIMEOUT_PER_SHUTDOWN_PHASE
+              value: 25s
+          # Tắt êm: chờ 5 giây để K8s kịp gỡ pod khỏi Service trước khi tiến trình Java bị tắt
+          lifecycle:
+            preStop:
+              exec:
+                command: ["sh", "-c", "sleep 5"]
+          resources:
+            requests:
+              cpu: 100m
+              memory: 256Mi
+            limits:
+              memory: 512Mi
+          # Cho Java tối đa 150s (30 x 5s) để khởi động; trong thời gian này chưa chạy liveness/readiness
+          startupProbe:
+            httpGet:
+              path: /actuator/health
+              port: actuator
+            periodSeconds: 5
+            failureThreshold: 30
+          # Chưa Ready -> Service KHÔNG chuyển traffic vào pod này
+          readinessProbe:
+            httpGet:
+              path: /actuator/health
+              port: actuator
+            periodSeconds: 10
+            failureThreshold: 3
+          # Bị treo/chết -> K8s tự restart container
+          livenessProbe:
+            httpGet:
+              path: /actuator/health
+              port: actuator
+            periodSeconds: 15
+            failureThreshold: 3
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: gateway
+spec:
+  type: NodePort
+  selector:
+    app: gateway
+  ports:
+    - name: http
+      protocol: TCP
+      port: 80
+      targetPort: 8100
